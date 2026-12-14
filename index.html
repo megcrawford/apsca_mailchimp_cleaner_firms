@@ -46,6 +46,19 @@
   tbody td { padding: 8px 14px; border-bottom: 1px solid var(--light); white-space: nowrap; max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
   .preview-note { font-size: 0.68rem; color: var(--mid); margin-bottom: 16px; font-style: italic; }
   footer { margin-top: 60px; border-top: 1px solid var(--light); padding-top: 16px; font-size: 0.65rem; color: var(--mid); letter-spacing: 0.06em; text-transform: uppercase; }
+  .status-warn { color: #b7791f; }
+  #checks { display: none; background: white; border: 1px solid var(--light); padding: 16px 20px; margin-bottom: 8px; border-radius: 2px; font-size: 0.7rem; line-height: 1.8; }
+  #checks strong { display: block; font-size: 0.65rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--mid); margin-bottom: 6px; }
+  #checks ul { list-style: none; padding: 0; }
+  .chk-ok::before { content: '\2713  '; color: var(--green); }
+  .chk-warn::before { content: '?  '; color: #b7791f; }
+  .chk-bad::before { content: '\2717  '; color: var(--accent); }
+  .chk-bad { color: var(--accent); }
+  #warnList { display: none; margin-top: 12px; color: #b7791f; }
+  #warnList li::before { content: '\26A0  '; }
+  .reasons { background: white; border: 1px solid var(--light); padding: 14px 20px; margin-bottom: 24px; font-size: 0.7rem; line-height: 1.8; border-radius: 2px; }
+  .reasons strong { display: block; font-size: 0.65rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--mid); margin-bottom: 4px; }
+  .reasons ul { list-style: none; padding: 0; }
 </style>
 </head>
 <body>
@@ -62,8 +75,9 @@
       <li>Only keeps Firm Status of Full, Provisional, or Blank</li>
       <li>Excludes @theapsca.org and @ksensetech.com email addresses</li>
       <li>Excludes test firms (Test Firm 1, Test Firm 2, Ksense Test Firm etc.)</li>
-      <li>TRUE/FALSE from User Roles (col B): Auditor Supervisor, Invoicing Supervisor, CPD Training Supervisor, Background Check Supervisor</li>
-      <li>TRUE/FALSE from Contact Type (col E): Primary, Secondary, Exam Contact, Ethics Contact, CPD Contact, Reporting Contact, Board of Directors, Other</li>
+      <li>TRUE/FALSE from User Roles: Auditor Supervisor, Invoicing Supervisor, CPD Training Supervisor, Background Check Supervisor</li>
+      <li>TRUE/FALSE from Contact Type: Primary, Secondary, Exam Contact, Ethics Contact, CPD Contact, Reporting Contact, Board of Directors, Other</li>
+      <li>Same email listed twice: kept once, with roles and contact types combined</li>
     </ul>
   </div>
 
@@ -85,6 +99,12 @@
   <button class="btn" id="processBtn" disabled>Process File</button>
   <div id="status"></div>
 
+  <div id="checks">
+    <strong>Columns read from your file</strong>
+    <ul id="colList"></ul>
+    <ul id="warnList"></ul>
+  </div>
+
   <div id="results">
     <div class="results-header">
       <span class="results-title">Results</span>
@@ -95,6 +115,7 @@
       <div class="stat"><span class="stat-num green" id="statKept">-</span><span class="stat-label">Contacts kept</span></div>
       <div class="stat"><span class="stat-num red" id="statRemoved">-</span><span class="stat-label">Excluded</span></div>
     </div>
+    <div class="reasons"><strong>Why rows were excluded</strong><ul id="reasonList"></ul></div>
     <p class="preview-note">Showing first 10 rows preview</p>
     <div class="preview-table-wrap">
       <table>
@@ -128,6 +149,7 @@
   var resultsEl   = document.getElementById('results');
   var previewBody = document.getElementById('previewBody');
   var downloadBtn = document.getElementById('downloadBtn');
+  var checksEl    = document.getElementById('checks');
 
   dropZone.addEventListener('click', function() { fileInput.click(); });
   dropZone.addEventListener('dragover', function(e) { e.preventDefault(); dropZone.classList.add('drag-over'); });
@@ -142,20 +164,25 @@
   });
 
   function setFileReady(name) {
-    dropZone.querySelector('p').innerHTML = '<strong>' + name + '</strong>ready to process';
+    var p = dropZone.querySelector('p');
+    p.innerHTML = '';
+    var s = document.createElement('strong'); s.textContent = name;
+    p.appendChild(s); p.appendChild(document.createTextNode('ready to process'));
     processBtn.disabled = false;
     statusEl.textContent = '';
     resultsEl.style.display = 'none';
+    checksEl.style.display = 'none';
     parsedOutput = [];
   }
 
   processBtn.addEventListener('click', function() {
     if (!rawFile) return;
     var r = new FileReader();
-    r.onload = function(e) { processCSV(e.target.result); };
+    r.onload = function(e) { render(cleanFile(e.target.result)); };
     r.readAsText(rawFile, 'utf-8');
   });
 
+  // CORE START
   function parseCSV(text) {
     var rows = [], fields = [], cur = '', inQ = false;
     for (var i = 0; i < text.length; i++) {
@@ -186,6 +213,21 @@
 
   function clean(s) { return (s||'').replace(/<br\s*\/?>/gi,' ').replace(/&amp;/g,'&').trim(); }
 
+  // Find a column: exact header match first, then "header contains". Returns {idx, header, how}.
+  function findCol(hdrs, exactNames, containsNames) {
+    var lower = hdrs.map(function(h){ return h.toLowerCase(); });
+    for (var a=0; a<exactNames.length; a++) {
+      var k = lower.indexOf(exactNames[a].toLowerCase());
+      if (k !== -1) return { idx:k, header:hdrs[k], how:'exact' };
+    }
+    for (var b=0; b<containsNames.length; b++) {
+      for (var i=0; i<lower.length; i++) {
+        if (lower[i].indexOf(containsNames[b].toLowerCase()) !== -1) return { idx:i, header:hdrs[i], how:'contains' };
+      }
+    }
+    return { idx:-1, header:'', how:'missing' };
+  }
+
   var EXCLUDED_DOMAINS   = ['theapsca.org', 'ksensetech.com'];
   var ALLOWED_STATUSES   = ['full', 'provisional', ''];
   var TEST_FIRM_PATTERNS = ['test firm1', 'test firm 1', 'test firm 2', 'test firm2', 'ksense test firm'];
@@ -197,86 +239,142 @@
     'Email Address', 'First Name', 'Last Name', 'Organization', 'Country', 'Firm Status', 'Category of Membership'
   ].concat(USER_ROLES).concat(CONTACT_TYPES);
 
-  function processCSV(text) {
+  // Split a multi-value cell (Knack can use new lines, <br>, or commas)
+  function splitValues(s) {
+    return (s||'').replace(/<br\s*\/?>/gi,'\n').replace(/&amp;/g,'&').split(/[\n,]/).map(function(v){ return v.trim().toLowerCase(); }).filter(Boolean);
+  }
+
+  function cleanFile(text) {
     text = text.replace(/^\uFEFF/,'');
     var allRows = parseCSV(text);
-    if (allRows.length < 2) { setStatus('File appears empty or invalid.', 'err'); return; }
+    if (allRows.length < 2) return { error:'File appears empty or invalid.' };
 
     var hdrs = allRows[0].map(clean);
-    function col(name) {
-      for (var i=0; i<hdrs.length; i++) if (hdrs[i].toLowerCase().indexOf(name.toLowerCase())!==-1) return i;
-      return -1;
-    }
-    // Use exact index for columns that need precision
-    var iUserRoles   = 1;   // Column B
-    var iContType    = 4;   // Column E
-    var iCurrentCont = col('Current Contact');
-    var iFirst       = col('Name: First');
-    var iLast        = col('Name: Last');
-    var iFirmStatus  = col('Firm Status');
-    var iFirm        = hdrs.indexOf('Firm');
-    var iEmail       = hdrs.indexOf('Email');
-    var iCountry     = hdrs.indexOf('Country');
-    var iCategory    = col('Category of Membership');
+    var cols = {
+      'Email':           findCol(hdrs, ['Email'], []),
+      'First name':      findCol(hdrs, ['Name: First', 'First Name'], ['Name: First']),
+      'Last name':       findCol(hdrs, ['Name: Last', 'Last Name'], ['Name: Last']),
+      'Firm':            findCol(hdrs, ['Firm'], []),
+      'Country':         findCol(hdrs, ['Country'], []),
+      'Current Contact': findCol(hdrs, ['Current Contact'], ['Current Contact']),
+      'Firm Status':     findCol(hdrs, ['Firm Status'], ['Firm Status']),
+      'Category':        findCol(hdrs, ['Category of Membership'], ['Category of Membership']),
+      'User Roles':      findCol(hdrs, ['User Roles', 'User Role'], ['User Role']),
+      'Contact Type':    findCol(hdrs, ['Contact Type', 'Contact Types'], ['Contact Type'])
+    };
+    var warnings = [];
+    // Older behavior read these two by position (col B and col E). Keep that as a fallback, but say so.
+    if (cols['User Roles'].idx === -1 && hdrs.length > 1) { cols['User Roles'] = { idx:1, header:hdrs[1], how:'position' }; warnings.push('No "User Roles" header found, so column B ("' + hdrs[1] + '") was used. Check the role flags.'); }
+    if (cols['Contact Type'].idx === -1 && hdrs.length > 4) { cols['Contact Type'] = { idx:4, header:hdrs[4], how:'position' }; warnings.push('No "Contact Type" header found, so column E ("' + hdrs[4] + '") was used. Check the contact type flags.'); }
 
-    var total=0, kept=0, removed=0;
-    parsedOutput=[];
+    var required = ['Email', 'Current Contact', 'Firm Status', 'Firm'];
+    var missing = [];
+    Object.keys(cols).forEach(function(k){ if (cols[k].idx === -1) missing.push(k); });
+    var missingRequired = missing.filter(function(k){ return required.indexOf(k) !== -1; });
+    if (missingRequired.length) {
+      return { error:'Stopped: the file has no column for ' + missingRequired.join(', ') + '. Check you exported the right Knack table.', cols:cols, warnings:warnings };
+    }
+    missing.forEach(function(k){ warnings.push('No column found for "' + k + '". That field will be blank in the output.'); });
+
+    var reasons = {
+      'Not a current contact': 0,
+      'Firm Status not Full, Provisional, or blank': 0,
+      'No email address': 0,
+      'APSCA or Ksense email': 0,
+      'Test firm': 0,
+      'Duplicate email (merged)': 0
+    };
+    var total=0, out=[], byEmail={};
 
     for (var i=1; i<allRows.length; i++) {
       var row=allRows[i]; total++;
-      function get(idx){ return (idx>=0&&idx<row.length)?row[idx].trim():''; }
+      var get = function(key){ var idx=cols[key].idx; return (idx>=0&&idx<row.length)?clean(row[idx]):''; };
 
-      if (get(iCurrentCont).toLowerCase()!=='yes'){removed++;continue;}
-      if (ALLOWED_STATUSES.indexOf(get(iFirmStatus).toLowerCase())===-1){removed++;continue;}
+      if (get('Current Contact').toLowerCase()!=='yes'){reasons['Not a current contact']++;continue;}
+      if (ALLOWED_STATUSES.indexOf(get('Firm Status').toLowerCase())===-1){reasons['Firm Status not Full, Provisional, or blank']++;continue;}
 
-      var email=get(iEmail);
-      var domain=email.indexOf('@')!==-1?email.split('@')[1].toLowerCase():'';
-      if (EXCLUDED_DOMAINS.indexOf(domain)!==-1){removed++;continue;}
+      var email=get('Email');
+      if (!email || email.indexOf('@')===-1){reasons['No email address']++;continue;}
+      var domain=email.split('@').pop().toLowerCase();
+      if (EXCLUDED_DOMAINS.indexOf(domain)!==-1){reasons['APSCA or Ksense email']++;continue;}
 
-      var firmLower=get(iFirm).toLowerCase();
+      var firmLower=get('Firm').toLowerCase();
       var isTestFirm=false;
       for (var t=0;t<TEST_FIRM_PATTERNS.length;t++){
-        if (firmLower===TEST_FIRM_PATTERNS[t]||firmLower.indexOf(TEST_FIRM_PATTERNS[t])===0){isTestFirm=true;break;}
+        if (firmLower.indexOf(TEST_FIRM_PATTERNS[t])===0){isTestFirm=true;break;}
       }
-      if (isTestFirm){removed++;continue;}
+      if (isTestFirm){reasons['Test firm']++;continue;}
 
-      // User Roles TRUE/FALSE from col B (newline separated)
-      var userRolesRaw = get(iUserRoles).split('\n').map(function(s){return s.trim();});
-      var urFlags = {};
-      USER_ROLES.forEach(function(r){ urFlags[r] = userRolesRaw.indexOf(r)!==-1 ? 'TRUE' : 'FALSE'; });
+      var roles = splitValues(cols['User Roles'].idx>=0 ? row[cols['User Roles'].idx] : '');
+      var types = splitValues(cols['Contact Type'].idx>=0 ? row[cols['Contact Type'].idx] : '');
 
-      // Contact Type TRUE/FALSE from col E (comma separated)
-      var contTypeRaw = get(iContType).split(',').map(function(s){return s.trim();});
-      var ctFlags = {};
-      CONTACT_TYPES.forEach(function(r){ ctFlags[r] = contTypeRaw.indexOf(r)!==-1 ? 'TRUE' : 'FALSE'; });
-
-      kept++;
-      var record = {
-        'Email Address': email,
-        'First Name':    get(iFirst),
-        'Last Name':     get(iLast),
-        'Organization':  get(iFirm),
-        'Country':       get(iCountry),
-        'Firm Status':   get(iFirmStatus),
-        'Category of Membership': get(iCategory)
-      };
-      USER_ROLES.forEach(function(r){ record[r]=urFlags[r]; });
-      CONTACT_TYPES.forEach(function(r){ record[r]=ctFlags[r]; });
-      parsedOutput.push(record);
+      var key = email.toLowerCase();
+      var record = byEmail[key];
+      if (record) {
+        // Same person listed more than once (e.g. contact for two firms): keep one row, combine the flags.
+        reasons['Duplicate email (merged)']++;
+      } else {
+        record = {
+          'Email Address': email,
+          'First Name':    get('First name'),
+          'Last Name':     get('Last name'),
+          'Organization':  get('Firm'),
+          'Country':       get('Country'),
+          'Firm Status':   get('Firm Status'),
+          'Category of Membership': get('Category')
+        };
+        USER_ROLES.forEach(function(r){ record[r]='FALSE'; });
+        CONTACT_TYPES.forEach(function(r){ record[r]='FALSE'; });
+        byEmail[key] = record; out.push(record);
+      }
+      USER_ROLES.forEach(function(r){ if (roles.indexOf(r.toLowerCase())!==-1) record[r]='TRUE'; });
+      CONTACT_TYPES.forEach(function(r){ if (types.indexOf(r.toLowerCase())!==-1) record[r]='TRUE'; });
     }
 
-    document.getElementById('statTotal').textContent=total;
-    document.getElementById('statKept').textContent=kept;
-    document.getElementById('statRemoved').textContent=removed;
+    var excluded = 0; Object.keys(reasons).forEach(function(k){ excluded += reasons[k]; });
+    return { total:total, kept:out.length, excluded:excluded, reasons:reasons, rows:out, cols:cols, warnings:warnings };
+  }
+  // CORE END
+
+  function render(res) {
+    renderChecks(res);
+    if (res.error) { resultsEl.style.display='none'; parsedOutput=[]; setStatus(res.error,'err'); return; }
+    parsedOutput = res.rows;
+    document.getElementById('statTotal').textContent=res.total;
+    document.getElementById('statKept').textContent=res.kept;
+    document.getElementById('statRemoved').textContent=res.excluded;
+
+    var rb = document.getElementById('reasonList'); rb.innerHTML='';
+    Object.keys(res.reasons).forEach(function(k){
+      if (!res.reasons[k]) return;
+      var li=document.createElement('li'); li.textContent=k+': '+res.reasons[k]; rb.appendChild(li);
+    });
+    if (!rb.children.length) { var li=document.createElement('li'); li.textContent='Nothing excluded.'; rb.appendChild(li); }
 
     previewBody.innerHTML='';
     parsedOutput.slice(0,10).forEach(function(r){
       var tr=document.createElement('tr');
-      tr.innerHTML=OUTPUT_HEADERS.map(function(h){var v=r[h]||'';return '<td title="'+v+'">'+v+'</td>';}).join('');
+      OUTPUT_HEADERS.forEach(function(h){ var td=document.createElement('td'); td.textContent=r[h]||''; td.title=r[h]||''; tr.appendChild(td); });
       previewBody.appendChild(tr);
     });
     resultsEl.style.display='block';
-    setStatus('Done! '+kept+' contacts ready for MailChimp.','ok');
+    setStatus('Done! '+res.kept+' contacts ready for MailChimp.' + (res.warnings.length ? ' Check the warnings above before you import.' : ''), res.warnings.length ? 'warn' : 'ok');
+  }
+
+  function renderChecks(res) {
+    var list = document.getElementById('colList'); list.innerHTML='';
+    if (res.cols) {
+      Object.keys(res.cols).forEach(function(k){
+        var c=res.cols[k], li=document.createElement('li');
+        li.className = c.how==='missing' ? 'chk-bad' : (c.how==='exact' ? 'chk-ok' : 'chk-warn');
+        li.textContent = k + ' ← ' + (c.how==='missing' ? 'NOT FOUND' : '"' + c.header + '"' + (c.how==='position' ? ' (by position)' : ''));
+        list.appendChild(li);
+      });
+    }
+    var wl = document.getElementById('warnList'); wl.innerHTML='';
+    (res.warnings||[]).forEach(function(w){ var li=document.createElement('li'); li.textContent=w; wl.appendChild(li); });
+    wl.style.display = (res.warnings&&res.warnings.length) ? 'block' : 'none';
+    checksEl.style.display = res.cols ? 'block' : 'none';
   }
 
   downloadBtn.addEventListener('click', function() {
@@ -291,7 +389,7 @@
     var url=URL.createObjectURL(blob);
     var a=document.createElement('a');
     a.href=url; a.download=filename; a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(function(){ URL.revokeObjectURL(url); }, 1000);
   });
 
   function setStatus(msg,type){ statusEl.className='status-'+type; statusEl.textContent=msg; }

@@ -366,7 +366,7 @@
     if (res.cols) {
       Object.keys(res.cols).forEach(function(k){
         var c=res.cols[k], li=document.createElement('li');
-        li.className = c.how==='missing' ? 'chk-bad' : (c.how==='exact' ? 'chk-ok' : 'chk-warn');
+        li.className = c.how==='missing' ? 'chk-bad' : (c.how==='position' ? 'chk-warn' : 'chk-ok');
         li.textContent = k + ' ← ' + (c.how==='missing' ? 'NOT FOUND' : '"' + c.header + '"' + (c.how==='position' ? ' (by position)' : ''));
         list.appendChild(li);
       });
